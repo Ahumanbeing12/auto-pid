@@ -1,5 +1,7 @@
 #include "dataflash.hpp"
 
+#include <algorithm>
+#include <array>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -9,34 +11,63 @@
 
 namespace {
 
-void export_roll(std::ifstream& input, std::string_view source)
+struct Axis {
+    std::string_view command;
+    std::string_view pid_message;
+    std::string_view rate_target;
+    std::string_view rate_actual;
+};
+
+// PID messages share Tar and Act. RATE uses different column names for each axis.
+constexpr std::array axes{
+    Axis{"roll", "PIDR", "RDes", "R"},
+    Axis{"pitch", "PIDP", "PDes", "P"},
+    Axis{"yaw", "PIDY", "YDes", "Y"},
+};
+
+using AxisSources = std::array<std::string_view, axes.size()>;
+
+void write_sample(const dataflash::Record& record, const Axis& axis, bool include_axis)
 {
-    const bool pid = source == "PIDR";
+    const bool pid = record.format.name == axis.pid_message;
+    const auto time = record.timestamp();
+    const auto target = record.read_float(pid ? "Tar" : axis.rate_target);
+    const auto actual = record.read_float(pid ? "Act" : axis.rate_actual);
+    if (!time || !target || !actual) {
+        throw std::runtime_error("Unsupported " + record.format.name + " schema");
+    }
+
+    if (include_axis) {
+        std::cout << axis.command << ',';
+    }
+    std::cout << *time << ',' << *target << ',' << *actual;
+    for (auto column : {"Err", "P", "I", "D", "FF", "DFF"}) {
+        std::cout << ',';
+        if (pid) {
+            if (const auto value = record.read_float(column)) {
+                std::cout << *value;
+            }
+        }
+    }
+    std::cout << '\n';
+}
+
+void export_samples(std::ifstream& input, const AxisSources& sources, bool include_axis)
+{
+    if (include_axis) {
+        std::cout << "Axis,";
+    }
     std::cout << "TimeUS,Target,Actual,Err,P,I,D,FF,DFF\n";
     std::cout << std::setprecision(std::numeric_limits<float>::max_digits10);
 
     dataflash::Reader reader(input);
     while (const auto record = reader.next()) {
-        if (record->format.name != source) {
-            continue;
-        }
-        const auto time = record->timestamp();
-        const auto target = record->read_float(pid ? "Tar" : "RDes");
-        const auto actual = record->read_float(pid ? "Act" : "R");
-        if (!time || !target || !actual) {
-            throw std::runtime_error("Unsupported " + std::string(source) + " schema");
-        }
-
-        std::cout << *time << ',' << *target << ',' << *actual;
-        for (auto column : {"Err", "P", "I", "D", "FF", "DFF"}) {
-            std::cout << ',';
-            if (pid) {
-                if (const auto value = record->read_float(column)) {
-                    std::cout << *value;
-                }
+        // A single RATE record can supply a row for each axis that uses it.
+        for (std::size_t i = 0; i < axes.size(); ++i) {
+            if (!sources[i].empty() && record->format.name == sources[i]) {
+                write_sample(*record, axes[i], include_axis);
             }
         }
-        std::cout << '\n';
     }
 }
 
@@ -44,8 +75,11 @@ void export_roll(std::ifstream& input, std::string_view source)
 
 int main(int argc, char** argv)
 {
-    if (argc != 3 || (std::string_view(argv[1]) != "inspect" && std::string_view(argv[1]) != "roll")) {
-        std::cerr << "Usage: pid-tuner <inspect|roll> <log.BIN>\n";
+    const std::string_view command = argc == 3 ? argv[1] : "";
+    const bool all = command == "all";
+    const auto axis = std::ranges::find(axes, command, &Axis::command);
+    if (command != "inspect" && !all && axis == axes.end()) {
+        std::cerr << "Usage: pid-tuner <inspect|roll|pitch|yaw|all> <log.BIN>\n";
         return 2;
     }
 
@@ -67,22 +101,40 @@ int main(int argc, char** argv)
             throw std::runtime_error("Input log is empty");
         }
 
-        if (std::string_view(argv[1]) == "inspect") {
+        if (command == "inspect") {
             for (const auto& [name, count] : counts) {
                 std::cout << name << '\t' << count << '\n';
             }
         } else {
-            const std::string_view source = counts.contains("PIDR") ? "PIDR" : "RATE";
-            if (!counts.contains(std::string(source))) {
-                throw std::runtime_error("No PIDR or RATE records found");
+            AxisSources sources{};
+            for (std::size_t i = 0; i < axes.size(); ++i) {
+                const auto& selected = axes[i];
+                if (!all && &selected != axis) {
+                    continue;
+                }
+                if (counts.contains(std::string(selected.pid_message))) {
+                    sources[i] = selected.pid_message;
+                } else if (counts.contains("RATE")) {
+                    sources[i] = "RATE";
+                } else if (!all) {
+                    throw std::runtime_error("No " + std::string(selected.pid_message) +
+                                             " or RATE records found");
+                }
+                if (sources[i].empty()) {
+                    std::cerr << "No samples for " << selected.command << '\n';
+                } else {
+                    std::cerr << "Source for " << selected.command << ": " << sources[i] << '\n';
+                }
             }
-            std::cerr << "Roll source: " << source << '\n';
+            if (std::ranges::all_of(sources, &std::string_view::empty)) {
+                throw std::runtime_error("No roll, pitch, or yaw records found");
+            }
             input.clear();
             input.seekg(0);
             if (!input) {
                 throw std::runtime_error("Cannot rewind input log");
             }
-            export_roll(input, source);
+            export_samples(input, sources, all);
         }
 
         std::cout.flush();
