@@ -29,6 +29,12 @@ struct Record {
 
     // Read a named field stored as a float, or return nullopt if it cannot be read as one.
     std::optional<float> read_float(std::string_view column) const;
+
+    // Read an unsigned byte (B) or unsigned 32-bit integer (I).
+    std::optional<std::uint32_t> read_unsigned(std::string_view column) const;
+
+    // Copy a named 16-byte text field, stopping at the first NUL.
+    std::optional<std::string> read_text16(std::string_view column) const;
 };
 
 // Reads records sequentially and learns their layouts from FMT records.

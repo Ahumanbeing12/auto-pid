@@ -1,2 +1,4 @@
 /build/
 *.[Bb][Ii][Nn]
+/web/node_modules/
+/web/dist/

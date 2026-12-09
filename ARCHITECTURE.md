@@ -38,6 +38,8 @@ For example, `record->read_float("Tar")` calls `field()`. The function walks the
 - **`inspect`** reads the file once and counts complete records by name. A format definition for a message can exist even if the log has zero samples of that message.
 - **`roll`, `pitch`, and `yaw`** count records on the first pass to choose the selected axis's PID message or fall back to `RATE`. They rewind the file and use a fresh reader to export the selected records to CSV.
 - **`all`** chooses a source independently for each axis from those same counts. On the second pass, it emits matching samples in file order and adds an `Axis` column. One `RATE` record can supply multiple rows at the same timestamp when multiple axes use it. Axes with no source are reported and omitted. If every axis lacks a source, the command returns an error.
+- **`gains`** scans once for `PARM` records and exports `TimeUS`, `Name`, and `Value` for the three axes' rate gains. `read_text16()` uses the `N` type code to find the 16-byte name and copies it up to the first NUL, or copies all 16 bytes if there is no NUL.
+- **`vibration`** exports the per-IMU `VIBE` layout. The decoder reads the IMU and clipping counter as unsigned integers, and the three acceleration vibration fields as floats. It reports unsupported layouts and skips those samples.
 
 The `Axis` table in `main.cpp` tells the shared export function which message and fields to read. Each dedicated PID message uses `Tar` and `Act`. A `RATE` record contains all three axes, so the field names depend on the command.
 
@@ -50,3 +52,29 @@ The `Axis` table in `main.cpp` tells the shared export function which message an
 With `RATE`, the CSV's error and PID contribution columns are blank. For example, `RATE.P` is measured pitch rate and goes under `Actual`. The CSV's `P` column is reserved for the proportional contribution from the dedicated PID message. `TimeUS` is in microseconds since autopilot startup.
 
 A clean end of file stops the scan. A partial final record is skipped and its starting byte offset is reported on stderr. An invalid header or a missing format definition stops decoding with an error. CSV goes to stdout so diagnostics stay out of the redirected file.
+
+## Local browser plot
+
+Vite serves the React and TypeScript frontend in `web/` and registers a Node.js API route on the same loopback address. The UI targets ArduCopter logs. The data flows through these steps:
+
+1. `web/src/main.tsx` sends the selected file as the binary body of `POST /api/log`.
+2. `web/log-api.ts` streams the body to a temporary file, runs `build/pid-tuner all`, and removes the temporary file when the request finishes. The executable and its arguments are passed directly to Node's `execFile`.
+3. The API groups the CSV rows by axis and reads the source and warnings from stderr. It converts microseconds to seconds since startup and ArduCopter rates from radians per second to degrees per second, following [PID Review's conventions](https://github.com/ArduPilot/WebTools/blob/main/PIDReview/PIDReview.js#L1495). The C++ CLI still exports raw values.
+4. React stores the returned series and the active axis in state. `RateReview` uses `web/src/tracking.ts` to compute tracking error as target minus actual, leaving a gap where either value is missing. The chart receives all three traces. Changing axes uses the data already in memory.
+5. An applied interval sets the visible x-axis range and selects the samples for the summary. The calculation includes both endpoints and skips missing or non-finite errors. RMS uses the square root of the mean squared error, with each valid sample weighted equally. The peak is the largest absolute error among those samples. Switching axes clears the interval.
+
+The browser reuses the CLI so both entry points exercise the same decoder and source selection. The current API buffers the CLI output for each upload. This gives the browser all three axes in one response and sets a 64 MiB limit on captured CLI output.
+
+The API also calls `pid-tuner gains` for the same upload. It groups the parameter rows by axis and gain, sorts them by timestamp, and removes consecutive records with identical values. The frontend filters this history to the selected interval and uses `gainAt()` to find the most recent value at or before the interval start.
+
+The API calls `pid-tuner vibration` and groups the samples by IMU. It keeps the raw clipping counts and converts timestamps to seconds. React stores the signal checkbox settings across axis changes. Plotly uses the same time axis for visible rates and vibration, with a separate vertical scale for each. The checkbox settings control chart visibility. The applied interval controls the tracking summary.
+
+`summarizeClipping()` in `web/src/clipping.ts` sorts the paired timestamps and counts for one IMU and compares adjacent readings. A comparison belongs to the interval when the later timestamp falls within its bounds, including the endpoints. A counter drop is reported separately. If there are no comparable pairs, the observed increase is unavailable.
+
+## Automated verification
+
+`scripts/test.sh` runs the builds and invokes `scripts/smoke-test.mjs`. The smoke checks generate a DataFlash file with a mix of dedicated PID and fallback `RATE` samples, exercise the compiled CLI, and upload the same bytes to Vite's preview server. Assertions cover the built page, source selection, rate and time conversions, and handling of invalid or incomplete records. The script closes its server and removes the generated files after the run.
+
+![PIDR FMT record](image.png)
+
+The following PIDR FMT record defines how a PIDR record is set. The 'a3 95' are marker bytes with '67' that follows being the message ID which corresponds to the PIDR message. 0x34 (which is in hex) corresponds to size of message in decimal in bytes so 0x34 in hex is 52 in decimal meaning a PIDR message is 52 bytes long. 

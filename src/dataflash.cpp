@@ -89,6 +89,26 @@ std::optional<float> Record::read_float(std::string_view column) const
     return std::bit_cast<float>(little_endian<std::uint32_t>(bytes));
 }
 
+std::optional<std::uint32_t> Record::read_unsigned(std::string_view column) const
+{
+    for (char type : {'B', 'I'}) {
+        const auto bytes = field(*this, column, type);
+        if (!bytes.empty()) {
+            return little_endian<std::uint32_t>(bytes);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> Record::read_text16(std::string_view column) const
+{
+    const auto bytes = field(*this, column, 'N');
+    if (bytes.empty()) {
+        return std::nullopt;
+    }
+    return fixed_string(bytes);
+}
+
 bool Reader::read_exact(std::span<unsigned char> bytes)
 {
     if (!input_.read(reinterpret_cast<char*>(bytes.data()),

@@ -25,7 +25,7 @@ Use four spaces per indentation level, PascalCase for types, and snake_case for 
 
 ## Verification
 
-The project currently uses manual checks. After decoder changes, build the CLI and run both commands against a representative log. Check record counts and spot-check exported timestamps and values against the raw bytes or ArduPilot PID Review. When changing parsing or export behavior, exercise the `RATE` fallback, an incomplete final record, and an invalid header. Use synthetic fixtures for edge cases and keep personal flight logs outside version control.
+Run `./scripts/test.sh` for the C++ build, web build, and CLI and local API smoke checks. Pass a representative `.BIN` as an optional argument to verify real-log exports. Extend the smoke checks when adding or changing CLI or API behavior, and update the runner when a feature adds a build or test command. Keep the README and architecture guide current. Use synthetic fixtures for edge cases and keep personal flight logs outside version control.
 
 ## Commits and Pull Requests
 
